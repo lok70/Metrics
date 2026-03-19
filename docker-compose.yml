@@ -1,0 +1,102 @@
+services:
+  metricsd:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - "-addr=:9000"
+      - "-metrics-addr=:9100"
+      - "-flush-interval=5s"
+      - "-flush-timeout=3s"
+      - "-dsn=postgres://metrics:metrics@timescaledb:5432/metrics?sslmode=disable"
+      - "-db-driver=pgx"
+      - "-table=metrics"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    ports:
+      - "9000:9000"
+      - "9100:9100"
+    restart: unless-stopped
+
+  loadgen:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    entrypoint: ["/loadgen"]
+    command:
+      - "-target=metricsd:9000"
+      - "-workers=6"
+      - "-rate=3000"
+      - "-report-interval=5s"
+      - "-names=cpu.usage,mem.usage,disk.io,requests.rps,latency.p95"
+    depends_on:
+      - metricsd
+    restart: unless-stopped
+
+  timescaledb:
+    image: timescale/timescaledb:2.15.3-pg16
+    environment:
+      POSTGRES_DB: metrics
+      POSTGRES_USER: metrics
+      POSTGRES_PASSWORD: metrics
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+      - ./docker/init/01-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metrics -d metrics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  postgres_exporter:
+    image: prometheuscommunity/postgres-exporter:v0.16.0
+    environment:
+      DATA_SOURCE_NAME: "postgresql://metrics:metrics@timescaledb:5432/metrics?sslmode=disable"
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    ports:
+      - "9187:9187"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - metricsd
+      - loadgen
+      - postgres_exporter
+    ports:
+      - "9090:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./deploy/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./deploy/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  timescaledb_data:
+  prometheus_data:
+  grafana_data:

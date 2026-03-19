@@ -1,0 +1,6 @@
+.git
+.gitignore
+README.md
+deploy/grafana/data
+tmp
+*.log
